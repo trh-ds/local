@@ -1,35 +1,35 @@
 #!/bin/bash
 # orvix local: Mac check (Apple Silicon).
 #
-# Builds the engine's Python environment the way the app will (uv sync), downloads a
-# small MLX model, runs every test (unit tests + live edge cases against the real engine
-# and model) and writes a report to send back. It installs nothing system-wide, except
-# uv if it is missing and you say yes.
+# Builds the engine's Python environment the way the app will (uv sync), finds an MLX
+# chat model already on this Mac (nothing is downloaded), runs every test (unit tests +
+# live edge cases against the real engine and model) and writes a report to send back.
+# It installs nothing system-wide, except uv if it is missing and you say yes.
 #
-#   ./scripts/mac-check.sh                    (from the repo folder; takes ~10 min the first time)
+#   ./scripts/mac-check.sh                    (from the repo folder; takes ~5-10 min)
+#
+# Where it looks for models: the Hugging Face cache (~/.cache/huggingface/hub, or
+# $HF_HUB_CACHE / $HF_HOME) and LM Studio (~/.lmstudio/models, ~/.cache/lm-studio/models).
 #
 # Options (environment variables):
-#   ORVIX_MODEL=mlx-community/Qwen3-4B-4bit   MLX model from Hugging Face to test with
-#   ORVIX_CHECK_DIR=~/.cache/orvix-mac-check  where the model, runs and reports are kept
+#   ORVIX_MODEL_PATH=/path/to/model-or-folder  look only here instead
+#   ORVIX_CHECK_DIR=~/.cache/orvix-mac-check   where runs and reports are kept
 #
-# Re-runs reuse the downloaded model. Delete ORVIX_CHECK_DIR to remove everything.
+# Delete ORVIX_CHECK_DIR to remove everything this script made (models are only linked).
 
 set -u -o pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE="$REPO/engine"
 PY="$ENGINE/.venv/bin/python"
-MODEL="${ORVIX_MODEL:-mlx-community/Qwen3-4B-4bit}"
 CHECK_DIR="${ORVIX_CHECK_DIR:-$HOME/.cache/orvix-mac-check}"
-MODELS="$CHECK_DIR/models"
-MODEL_DIR="$MODELS/$(echo "$MODEL" | sed 's#/#__#')"
 RUN="$CHECK_DIR/run-$(date +%Y%m%d-%H%M%S)"
 REPORT="$RUN/report.txt"
 STEPS="$RUN/steps.txt"
 FAIL_LOG=""
 START=$(date +%s)
 
-mkdir -p "$RUN" "$MODELS" && : > "$STEPS"
+mkdir -p "$RUN/models" && : > "$STEPS"
 exec > >(tee "$RUN/console.log") 2>&1
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -51,6 +51,11 @@ build_report() {
       echo
       echo "--- python / mlx"
       cat "$RUN/mlx.txt"
+    fi
+    if [ -s "$RUN/model.txt" ]; then
+      echo
+      echo "--- model search"
+      cat "$RUN/model.txt"
     fi
     echo
     echo "--- setup"
@@ -129,7 +134,6 @@ say "1/5 Checking this Mac"
   echo "low power: $(pmset -g 2>/dev/null | awk '/lowpowermode/ {print $2}')"
   echo "thermal:   $(pmset -g therm 2>/dev/null | grep -iE 'warning|limit' | tr -s ' \n' ' ')"
   echo "repo:      $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)$(git -C "$REPO" status --porcelain 2>/dev/null | grep -q . && echo ' (with local changes)')"
-  echo "model:     $MODEL"
 } > "$RUN/machine.txt"
 cat "$RUN/machine.txt"
 
@@ -146,7 +150,7 @@ else
 fi
 
 free_gb=$(df -g "$CHECK_DIR" | awk 'NR==2 {print $4}')
-[ "${free_gb:-0}" -ge 6 ] || fatal disk "only ${free_gb} GB free; needs 6 GB (model ~2.3 GB + Python env)"
+[ "${free_gb:-0}" -ge 2 ] || fatal disk "only ${free_gb} GB free; needs 2 GB for the Python environment"
 step PASS disk "$free_gb GB free"
 
 [ -x "$HOME/.local/bin/uv" ] && export PATH="$HOME/.local/bin:$PATH"
@@ -207,45 +211,133 @@ else
 fi
 
 # --------------------------------------------------------------------------- 4. model
-say "4/5 Getting the model $MODEL (about 2.3 GB, downloaded once)"
-if [ -f "$MODEL_DIR/.complete" ]; then
-  step PASS model "already downloaded ($(du -sh "$MODEL_DIR" | cut -f1))"
-else
-  t=$(date +%s)
-  if "$PY" - "$MODEL" "$MODEL_DIR" <<'PY'; then
-import sys
-
-from huggingface_hub import snapshot_download
-
-patterns = ["*.safetensors", "*.json", "tokenizer*", "*.jinja", "*.txt"]
-snapshot_download(sys.argv[1], local_dir=sys.argv[2], allow_patterns=patterns)
-PY
-    touch "$MODEL_DIR/.complete"
-    step PASS model "downloaded $(du -sh "$MODEL_DIR" | cut -f1) in $(($(date +%s) - t)) s"
-  else
-    fatal model "download failed (network down? wrong model name?)"
-  fi
-fi
-"$PY" - "$MODEL_DIR" > "$RUN/fit.txt" 2>&1 <<'PY'
+say "4/5 Looking for an MLX chat model already on this Mac (nothing is downloaded)"
+if "$PY" - "$RUN/model-choice.txt" > "$RUN/model.txt" 2>&1 <<'PY'; then
+import importlib.util
+import json
+import os
+import re
 import sys
 from pathlib import Path
 
 import mlx.core as mx
+from mlx_lm.utils import MODEL_REMAPPING
 
-weights = sum(f.stat().st_size for f in Path(sys.argv[1]).glob("*.safetensors")) / 2**30
+home = Path.home()
+hf_home = Path(os.environ.get("HF_HOME") or home / ".cache" / "huggingface")
+explicit = os.environ.get("ORVIX_MODEL_PATH")
+roots = (
+    [Path(explicit).expanduser()]
+    if explicit
+    else [
+        Path(os.environ.get("HF_HUB_CACHE") or hf_home / "hub"),
+        home / ".lmstudio" / "models",
+        home / ".cache" / "lm-studio" / "models",
+    ]
+)
 usable = mx.device_info().get("max_recommended_working_set_size", 0) / 2**30
-need = weights + 1.5  # + KV cache and runtime overhead, as the model manager will check
-verdict = "fits" if need < usable else "TOO BIG"
-print(f"{verdict}: weights {weights:.1f} GB + 1.5 GB overhead vs {usable:.1f} GB usable")
+OVERHEAD = 1.5  # GB for KV cache and runtime, the same margin the model manager will use
+
+
+def model_dirs(root: Path):
+    """Folders holding config.json + model*.safetensors, up to 6 levels down."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        if len(here.relative_to(root).parts) >= 6:
+            dirnames.clear()
+        if "config.json" in filenames and any(
+            f.startswith("model") and f.endswith(".safetensors") for f in filenames
+        ):
+            dirnames.clear()
+            yield here
+
+
+def model_id(d: Path) -> str:
+    for part in d.parts:  # Hugging Face cache: .../models--<org>--<name>/snapshots/<rev>
+        if part.startswith("models--"):
+            name = part.removeprefix("models--").replace("--", "/", 1)
+            break
+    else:  # LM Studio and similar: .../<org>/<name>
+        name = f"{d.parent.name}/{d.name}"
+    org, _, rest = name.partition("/")
+    clean = [re.sub(r"[^A-Za-z0-9._-]+", "-", x).replace("__", "_") for x in (org, rest)]
+    return "/".join(clean)
+
+
+def problem(d: Path, mid: str, size: float) -> str:
+    config = json.loads((d / "config.json").read_text())
+    mtype = str(config.get("model_type", ""))
+    mapped = MODEL_REMAPPING.get(mtype, mtype)
+    try:
+        supported = bool(mapped) and importlib.util.find_spec(f"mlx_lm.models.{mapped}") is not None
+    except (ImportError, ValueError):
+        supported = False
+    if not supported:
+        return f"model type {mtype!r} is not supported by mlx-lm"
+    index = d / "model.safetensors.index.json"
+    if index.exists():
+        shards = set(json.loads(index.read_text())["weight_map"].values())
+        if not all((d / s).exists() for s in shards):
+            return "incomplete download (weight files missing)"
+    tok = d / "tokenizer_config.json"
+    has_template = (d / "chat_template.jinja").exists() or (d / "chat_template.json").exists()
+    if not has_template and tok.exists():
+        has_template = "chat_template" in json.loads(tok.read_text())
+    if not has_template:
+        return "no chat template (not a chat model)"
+    if re.search(r"embed|rerank|whisper", mid, re.IGNORECASE):
+        return "embedding / reranker / speech model, not a chat model"
+    if size + OVERHEAD >= usable:
+        return f"too big: {size:.1f} GB + {OVERHEAD} GB > {usable:.1f} GB usable on this Mac"
+    return ""
+
+
+print("searched:  " + ", ".join(f"{r}{'' if r.exists() else ' (missing)'}" for r in roots))
+found: dict[str, tuple[Path, float, str]] = {}
+for root in roots:
+    if not root.exists():
+        continue
+    for d in model_dirs(root):
+        mid = model_id(d)
+        size = sum(f.stat().st_size for f in d.glob("model*.safetensors") if f.exists()) / 2**30
+        try:
+            issue = problem(d, mid, size)
+        except Exception as e:  # unreadable or odd config: report it, keep looking
+            issue = f"could not read it ({type(e).__name__}: {e})"
+        if mid not in found or (found[mid][2] and not issue):
+            found[mid] = (d, size, issue)
+
+# Smallest usable model first (fastest run), but models under 1 GB last: they are often too
+# weak for the checks that need a sensible answer.
+usable_models = sorted(
+    (m for m, (_, _, issue) in found.items() if not issue),
+    key=lambda m: (found[m][1] < 1.0, found[m][1]),
+)
+chosen = usable_models[0] if usable_models else None
+print(f"found:     {len(found)} model folder(s), {len(usable_models)} usable")
+for mid, (d, size, issue) in sorted(found.items()):
+    mark = "->" if mid == chosen else "  "
+    print(f"  {mark} {mid:<50} {size:5.1f} GB  {issue or ('CHOSEN' if mid == chosen else 'ok')}")
+if chosen is None:
+    sys.exit(1)
+d, size, _ = found[chosen]
+Path(sys.argv[1]).write_text(f"{chosen}\t{size:.1f} GB\t{d}")
 PY
-fit=$(tail -1 "$RUN/fit.txt")
-case "$fit" in fits*) step PASS ram-fit "$fit" ;; *) step WARN ram-fit "$fit" ;; esac
+  cat "$RUN/model.txt"
+  MODEL=$(cut -f1 "$RUN/model-choice.txt")
+  MODEL_PATH=$(cut -f3- "$RUN/model-choice.txt")
+  ln -s "$MODEL_PATH" "$RUN/models/$(echo "$MODEL" | sed 's#/#__#')"
+  step PASS model "$MODEL ($(cut -f2 "$RUN/model-choice.txt"))"
+else
+  cat "$RUN/model.txt"
+  fatal model "no usable MLX chat model found; download one (e.g. mlx-community/Qwen3-4B-4bit in LM Studio) or set ORVIX_MODEL_PATH"
+fi
 
 # --------------------------------------------------------------------------- 5. tests
 say "5/5 Running the tests: unit tests, then live checks on the real engine (~5-10 min)"
 (
   cd "$ENGINE" &&
-    ORVIX_CHECK_MODEL="$MODEL" ORVIX_CHECK_MODELS_DIR="$MODELS" ORVIX_CHECK_DATA="$RUN/data" \
+    ORVIX_CHECK_MODEL="$MODEL" ORVIX_CHECK_MODELS_DIR="$RUN/models" ORVIX_CHECK_DATA="$RUN/data" \
       "$PY" -m pytest -v --tb=short -p no:cacheprovider \
       -o junit_family=xunit1 --junitxml="$RUN/junit.xml"
 ) 2>&1 | tee "$RUN/pytest.log"

@@ -246,7 +246,7 @@ Write ownership: engine writes chat, signals, Laya judgments, connectors, settin
 - **Developed on Linux (ASUS F15), shipped on Apple Silicon.** MLX imports are lazy and behind `InferenceBackend`; on Linux the engine uses Ollama and training is unavailable. macOS-only Rust lives behind `#[cfg(target_os = "macos")]` with stubs.
 - **CI:** GitHub Actions macOS runners build, sign and notarize (tauri-action; Apple certificate + notary secrets; updater signing key). The engine ships as a bundle resource with `pyproject.toml` + `uv.lock`; the venv is never bundled.
 - **Still needed:** a real or rented Apple Silicon Mac to test inference, training, memory tiers and signing.
-- **Mac check:** `scripts/mac-check.sh` sets the engine up on an Apple Silicon Mac (uv sync, MLX/Metal check, model download), runs the unit tests and the live checks in `engine/tests/test_live.py` against a real engine process and model, and writes a report to paste back.
+- **Mac check:** `scripts/mac-check.sh` sets the engine up on an Apple Silicon Mac (uv sync, MLX/Metal check), picks an MLX chat model already installed there (Hugging Face cache or LM Studio; nothing is downloaded), runs the unit tests and the live checks in `engine/tests/test_live.py` against a real engine process and model, and writes a report to paste back.
 - **Known heavy dependency:** Laya pulls in PyTorch (hundreds of MB), downloaded into the venv on first launch. Later: convert Laya to ONNX/CoreML.
 
 ---
