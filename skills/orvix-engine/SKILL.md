@@ -107,4 +107,4 @@ for r in stream_generate(model, tokenizer, prompt, max_tokens=max_tokens,
 ## Tests
 
 - `pytest` + `httpx.AsyncClient(transport=ASGITransport(app=app))` with `FakeBackend` and a temp data dir. Cover: auth, SSE chunk format, cancellation on disconnect, turn persistence, consent gating of signals, 429 on a full queue.
-- MLX tests are marked `@pytest.mark.mac` and skipped unless on darwin arm64; run them on a real Mac before merging anything that touches `MLXBackend`.
+- Live checks (`tests/test_live.py`) start a real `python -m orvix_engine` and talk to a real model; they are skipped unless `ORVIX_CHECK_MODEL` is set. Linux: `ORVIX_CHECK_MODEL=qwen3:4b uv run pytest tests/test_live.py` (Ollama). Mac: `scripts/mac-check.sh`, which also writes a report. Run it on a real Mac before merging anything that touches `MLXBackend`.

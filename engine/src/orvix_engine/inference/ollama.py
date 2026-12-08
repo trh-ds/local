@@ -25,7 +25,9 @@ class OllamaBackend:
         return [m["name"] for m in r.json()["models"]]
 
     def load(self, model: str) -> None:
-        self.loaded_model = model  # Ollama loads on first request
+        if model not in self.list_models():
+            raise ValueError(f"model {model!r} is not installed")
+        self.loaded_model = model  # Ollama itself loads it on the first request
 
     def unload(self) -> None:
         if self.loaded_model:

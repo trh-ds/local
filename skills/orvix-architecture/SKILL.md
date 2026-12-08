@@ -30,6 +30,10 @@ uv sync                      # install
 uv run pytest                # tests (Linux: fake/Ollama backend)
 uv run ruff check --fix && uv run ruff format
 uv run pyright               # strict type check
+ORVIX_CHECK_MODEL=qwen3:4b uv run pytest tests/test_live.py   # live checks via Ollama
+
+# on an Apple Silicon Mac (from the repo root): setup + all tests + a report to paste back
+./scripts/mac-check.sh
 
 # desktop (from apps/desktop/)
 pnpm install
