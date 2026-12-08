@@ -1,15 +1,10 @@
 # Starting SQLite schema
 
-This is the starting point for `engine/store/migrations/0001_init.sql`. Once migrations exist, they are the source of truth; update this file when they change.
+This was the starting point for `engine/src/orvix_engine/store/migrations/0001_init.sql`, which is now the source of truth; update this file when migrations change. The schema version is `PRAGMA user_version` (no table), and connection pragmas (WAL, foreign keys, busy timeout) are set per connection, not in migrations.
 
 Conventions: ids are TEXT ULIDs (sortable, generated in Python); times are INTEGER unix milliseconds; JSON columns are TEXT checked with `json_valid`; every table is `STRICT`.
 
 ```sql
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE schema_version (version INTEGER NOT NULL) STRICT;
-
 CREATE TABLE settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL CHECK (json_valid(value))   -- e.g. consent, active_model, active_adapter_id

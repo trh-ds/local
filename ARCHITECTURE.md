@@ -182,7 +182,7 @@ venv/             Python env built by uv on first launch
 
 Tables: `settings`, `projects`, `conversations` (incl. `learn` flag), `turns` (with `parent_turn_id` for regenerations), `signals`, `judgments`, `dataset_items` (the exact redacted training row), `adapters` (status: training/candidate/active/retired/rejected; one active per base model), `eval_runs`, `connectors` (env var *names* only).
 
-Full starting DDL: `skills/orvix-architecture/references/schema.md`. Once migrations exist (`engine/store/migrations/NNNN_name.sql`), they are the source of truth.
+Migrations in `engine/src/orvix_engine/store/migrations/NNNN_name.sql` are the source of truth; the schema version is SQLite's `PRAGMA user_version`. The annotated starting DDL is in `skills/orvix-architecture/references/schema.md`.
 
 Write ownership: engine writes chat, signals, Laya judgments, connectors, settings; trainer writes LLM/ground-truth judgments, dataset items, adapters, eval runs.
 
@@ -190,9 +190,11 @@ Write ownership: engine writes chat, signals, Laya judgments, connectors, settin
 
 ## 8. Interfaces and contracts
 
-**Shell -> engine environment:** `ORVIX_DATA_DIR`, `ORVIX_TOKEN` (random 32-byte hex per launch), `ORVIX_LOG_LEVEL`.
+**Shell -> engine environment:** `ORVIX_DATA_DIR`, `ORVIX_TOKEN` (random 32-byte hex per launch; the engine refuses fewer than 16 chars), `ORVIX_LOG_LEVEL`. Linux dev only: `ORVIX_OLLAMA_URL` (default `http://127.0.0.1:11434`).
 **Ready line:** the engine binds `127.0.0.1:0` and prints exactly one stdout line: `ORVIX_ENGINE_READY {"port": N}`. All other output goes to stderr/logs.
-**Auth:** every request carries `Authorization: Bearer <token>`. CORS allows only `tauri://localhost`, `http://tauri.localhost` and the Vite dev origin.
+**Auth:** every request carries `Authorization: Bearer <token>`. CORS allows only `tauri://localhost`, `http://tauri.localhost` and the Vite dev origin `http://localhost:1420`, and exposes `X-Orvix-Turn-Id`. The engine serves no docs or OpenAPI route; generate UI types from `create_app(...).openapi()`.
+
+**Chat completions:** with `conversation_id`, the engine saves the user turn (parent = the conversation's latest turn) and the assistant turn (also when stopped: `finish_reason: "cancelled"`); with `regenerate_of`, no user turn is saved and the new reply is a sibling of the old one. Without `conversation_id` the call is stateless: nothing is saved and nothing is learned. Reasoning text is inline as `<think>...</think>` on every backend. Errors after streaming starts arrive as one `{"error": {...}}` chunk, then `[DONE]`.
 
 **Engine HTTP surface:**
 

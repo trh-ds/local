@@ -102,7 +102,7 @@ for r in stream_generate(model, tokenizer, prompt, max_tokens=max_tokens,
 
 - stdlib `sqlite3`, one connection per thread, opened with `PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`. From async code, call the repository through `run_in_threadpool` / `asyncio.to_thread`.
 - All SQL lives in `store/repositories/*.py`, parameterised only. Write transactions are short; no network or GPU work inside one.
-- Migrations: numbered `.sql` files applied in order at startup inside a transaction, recorded in `schema_version`. Never edit an applied migration; add a new one.
+- Migrations: numbered `.sql` files in `store/migrations/` applied in order at startup, each in one transaction with its `PRAGMA user_version` bump. Never edit an applied migration; add a new one.
 
 ## Tests
 
