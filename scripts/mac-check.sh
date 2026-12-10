@@ -9,7 +9,9 @@
 #   ./scripts/mac-check.sh                    (from the repo folder; takes ~5-10 min)
 #
 # Where it looks for models: the Hugging Face cache (~/.cache/huggingface/hub, or
-# $HF_HUB_CACHE / $HF_HOME) and LM Studio (~/.lmstudio/models, ~/.cache/lm-studio/models).
+# $HF_HUB_CACHE / $HF_HOME), LM Studio (~/.lmstudio/models, ~/.cache/lm-studio/models) and
+# any other folder Spotlight indexes. Ollama and GGUF models are listed but cannot be used:
+# MLX needs a folder with config.json + model*.safetensors.
 #
 # Options (environment variables):
 #   ORVIX_MODEL_PATH=/path/to/model-or-folder  look only here instead
@@ -217,6 +219,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -237,6 +240,23 @@ roots = (
 )
 usable = mx.device_info().get("max_recommended_working_set_size", 0) / 2**30
 OVERHEAD = 1.5  # GB for KV cache and runtime, the same margin the model manager will use
+
+
+def spotlight(ext: str) -> list[Path]:
+    """Files with this extension anywhere Spotlight indexes (it skips hidden folders)."""
+    query = f"kMDItemFSName == '*.{ext}'"
+    out = subprocess.run(["mdfind", query], capture_output=True, text=True).stdout
+    return [Path(line) for line in out.splitlines()]
+
+
+def other_formats() -> list[str]:
+    """Models on this Mac that MLX cannot load, so the report says why they were not used."""
+    ollama = Path(os.environ.get("OLLAMA_MODELS") or home / ".ollama" / "models") / "manifests"
+    tags = [m for m in ollama.glob("*/*/*/*") if m.is_file() and not m.name.startswith(".")]
+    ggufs = {f for r in roots for f in r.rglob("*.gguf")} | set(spotlight("gguf"))
+    return [f"Ollama  {m.parent.name}:{m.name}" for m in sorted(tags)] + [
+        f"GGUF    {f}" for f in sorted(ggufs)
+    ]
 
 
 def model_dirs(root: Path):
@@ -293,6 +313,11 @@ def problem(d: Path, mid: str, size: float) -> str:
 
 
 print("searched:  " + ", ".join(f"{r}{'' if r.exists() else ' (missing)'}" for r in roots))
+if not explicit:
+    extra = {f.parent for f in spotlight("safetensors") if f.name.startswith("model")}
+    # os.path.isfile, not Path.is_file: it is False, not an error, where macOS denies access
+    roots += sorted(d for d in extra if os.path.isfile(d / "config.json"))
+    print("           + every folder Spotlight indexes")
 found: dict[str, tuple[Path, float, str]] = {}
 for root in roots:
     if not root.exists():
@@ -319,6 +344,10 @@ for mid, (d, size, issue) in sorted(found.items()):
     mark = "->" if mid == chosen else "  "
     print(f"  {mark} {mid:<50} {size:5.1f} GB  {issue or ('CHOSEN' if mid == chosen else 'ok')}")
 if chosen is None:
+    others = other_formats()
+    print(f"other:     {len(others)} model(s) in a format MLX cannot load (Ollama / GGUF)")
+    for line in others:
+        print(f"     {line}")
     sys.exit(1)
 d, size, _ = found[chosen]
 Path(sys.argv[1]).write_text(f"{chosen}\t{size:.1f} GB\t{d}")
@@ -330,7 +359,9 @@ PY
   step PASS model "$MODEL ($(cut -f2 "$RUN/model-choice.txt"))"
 else
   cat "$RUN/model.txt"
-  fatal model "no usable MLX chat model found; download one (e.g. mlx-community/Qwen3-4B-4bit in LM Studio) or set ORVIX_MODEL_PATH"
+  echo "To get one (2.3 GB), run this and then start the check again:"
+  echo "  '$ENGINE/.venv/bin/hf' download mlx-community/Qwen3-4B-4bit"
+  fatal model "no usable MLX chat model found (Ollama and GGUF models do not work with MLX); download mlx-community/Qwen3-4B-4bit or set ORVIX_MODEL_PATH"
 fi
 
 # --------------------------------------------------------------------------- 5. tests
